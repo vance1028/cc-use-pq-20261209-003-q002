@@ -32,6 +32,15 @@ function interruptionChecks(screening) {
     }, offsetsOf(entry.evidence)));
 }
 
+function handoverChecks(screening) {
+  if (!screening.handover) return [];
+  return screening.handover.promises
+    .filter(promise => promise.state !== 'fulfilled')
+    .map(promise => check('handover-promise', 'assist', {
+      source: promise.source, generation: promise.generation, state: promise.state
+    }, offsetsOf(promise.evidence)));
+}
+
 function clipCoverage(screening, spans) {
   const { opensMs, closesMs } = screening.window;
   return spans.filter(span => span.device === screening.device &&
@@ -59,6 +68,9 @@ function planEvidence(screening, spans) {
     if (row.loadOffset !== undefined) {
       add(row.loadOffset, 'mapping', { kind: 'load', device: row.device });
     }
+    if (row.takeoverOffset !== undefined) {
+      add(row.takeoverOffset, 'takeover', { kind: 'takeover', device: row.device });
+    }
     add(row.bootOffset, 'boot', { kind: 'boot', device: row.device, epoch: row.epoch });
     for (const offset of row.clockOffsets) add(offset, 'cue-clock', { kind: 'clock', device: row.device });
   };
@@ -67,6 +79,17 @@ function planEvidence(screening, spans) {
   }
   for (const entry of screening.interruptions) {
     for (const row of entry.evidence) visit(row, 'interruption');
+  }
+  if (screening.handover) {
+    for (const promise of screening.handover.promises) {
+      for (const row of promise.evidence) visit(row, 'assist');
+    }
+    for (const takeover of screening.handover.takeovers) {
+      add(takeover.offset, 'takeover', { kind: 'takeover', device: screening.device });
+      if (takeover.revokeOffset !== null) {
+        add(takeover.revokeOffset, 'revoke', { kind: 'revoke', device: screening.device });
+      }
+    }
   }
   for (const span of spans) {
     const fields = { kind: 'clock', device: screening.device };
@@ -94,6 +117,7 @@ export function triage(report, id) {
   for (const notice of screening.notices) {
     checks.push(check('cue-order', 'capture', { code: notice.code }, [notice.offset]));
   }
+  checks.push(...handoverChecks(screening));
   return {
     screening: screening.id, device: screening.device, disposition: screening.disposition,
     window: screening.window, coverage, checks, diagnostics,

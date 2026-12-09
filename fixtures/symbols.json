@@ -12,6 +12,13 @@
         {"start": 208, "span": 4, "cue": "restore"},
         {"start": 244, "span": 4, "cue": "stop"}
       ]
+    },
+    {
+      "id": 2,
+      "name": "training-controller-assist-v2",
+      "ranges": [
+        {"start": 0, "span": 4, "cue": "assist"}
+      ]
     }
   ]
 }

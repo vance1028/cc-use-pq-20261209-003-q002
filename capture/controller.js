@@ -66,6 +66,15 @@ class Controller {
     if (label === 'stop') this.#running = false;
   }
 
+  takeover(image, base, span, generation) {
+    if (!this.#loaded) throw new Error('controller has no loaded image');
+    this.#record('takeover', { image, base, span, generation });
+  }
+
+  revoke(generation) {
+    this.#record('revoke', { generation });
+  }
+
   end() {
     if (this.#running) throw new Error('controller must stop before unloading');
     this.#record('unload', { generation: 1 });
@@ -77,8 +86,49 @@ class Controller {
 
 export const DEMO_ORIGIN = WINDOW_ORIGIN;
 
+function interleave(lanes) {
+  const merged = [];
+  for (let i = 0; i < Math.max(...lanes.map(lane => lane.length)); i++) {
+    for (const lane of lanes) if (lane[i]) merged.push(lane[i]);
+  }
+  return merged;
+}
+
+async function takeoverCapture() {
+  const city = new Controller(1, UINT32 - 22, 0x101000);
+  const hill = new Controller(2, 912, 0x241000);
+  city.boot();
+  hill.boot();
+  await city.advance(30);
+  city.signal('request');
+  await city.advance(15);
+  city.signal('picture');
+  await city.advance(5);
+  city.takeover(2, 0x101000 + layout.assist, 4, 2);
+  await city.advance(5);
+  city.signal('assist');
+  await city.advance(5);
+  city.revoke(2);
+  await city.advance(68);
+  city.signal('stop');
+  await hill.advance(25);
+  hill.signal('request');
+  await hill.advance(13);
+  hill.signal('picture');
+  await hill.advance(15);
+  hill.signal('assist');
+  await hill.advance(77);
+  hill.signal('stop');
+  await city.advance(10);
+  await hill.advance(10);
+  return interleave([city.end(), hill.end()]);
+}
+
 export async function trainingCapture(profile = 'incident') {
-  if (!['incident', 'clear', 'incomplete'].includes(profile)) throw new Error('unknown capture profile');
+  if (!['incident', 'clear', 'incomplete', 'takeover'].includes(profile)) {
+    throw new Error('unknown capture profile');
+  }
+  if (profile === 'takeover') return takeoverCapture();
   const city = new Controller(1, UINT32 - 22, 0x101000);
   const hill = new Controller(2, 912, 0x241000);
   city.boot();
@@ -107,11 +157,7 @@ export async function trainingCapture(profile = 'incident') {
   hill.signal('stop');
   await city.advance(10);
   await hill.advance(10);
-  const lanes = [city.end(), hill.end()];
-  const merged = [];
-  for (let i = 0; i < Math.max(...lanes.map(lane => lane.length)); i++) {
-    for (const lane of lanes) if (lane[i]) merged.push(lane[i]);
-  }
+  const merged = interleave([city.end(), hill.end()]);
   if (profile === 'incomplete') {
     const frame = merged.find(bytes => bytes.readUInt32LE(12) === 1 && bytes.readUInt32LE(8) === 6);
     frame[21] ^= 0x10;

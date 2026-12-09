@@ -47,6 +47,8 @@ function resolveRange(ranges, address) {
 export class AddressSpace {
   #loads = new Map();
   #retired = new Set();
+  #takeovers = new Map();
+  #retiredTakeovers = new Set();
   #tainted = false;
   #images;
 
@@ -57,6 +59,8 @@ export class AddressSpace {
   loseCoverage() {
     this.#loads.clear();
     this.#retired.clear();
+    this.#takeovers.clear();
+    this.#retiredTakeovers.clear();
     this.#tainted = true;
   }
 
@@ -66,7 +70,7 @@ export class AddressSpace {
       this.#retired.add(row.generation);
       return 'generation-reused';
     }
-    if (this.#loads.size >= 256) {
+    if (this.#loads.size + this.#takeovers.size >= 256) {
       this.loseCoverage();
       return 'mapping-limit';
     }
@@ -83,19 +87,86 @@ export class AddressSpace {
     return found ? null : 'unmatched-unload';
   }
 
+  takeover(row) {
+    if (this.#takeovers.has(row.generation) || this.#retiredTakeovers.has(row.generation)) {
+      this.#takeovers.delete(row.generation);
+      this.#retiredTakeovers.add(row.generation);
+      return 'generation-reused';
+    }
+    if (this.#loads.size + this.#takeovers.size >= 256) {
+      this.loseCoverage();
+      return 'mapping-limit';
+    }
+    this.#takeovers.set(row.generation, {
+      image: row.image, base: row.base, end: row.base + row.span,
+      generation: row.generation, takeoverOffset: row.offset
+    });
+    return null;
+  }
+
+  revoke(row) {
+    const found = this.#takeovers.delete(row.generation);
+    this.#retiredTakeovers.add(row.generation);
+    return found ? null : 'unmatched-revoke';
+  }
+
+  shadowInfo(base, end) {
+    const cues = new Set();
+    let underlying = null;
+    for (const mapping of this.#loads.values()) {
+      const image = this.#images.get(mapping.image);
+      if (!image) continue;
+      for (const range of image.ranges) {
+        if (mapping.base + range.start < end && mapping.base + range.end > base) {
+          cues.add(range.cue);
+          underlying ??= {
+            generation: mapping.generation, image: mapping.image,
+            imageName: image.name, loadOffset: mapping.loadOffset
+          };
+        }
+      }
+    }
+    return { cues: [...cues].sort(), underlying };
+  }
+
   lookup(pc) {
+    let shadow = null;
+    for (const takeover of this.#takeovers.values()) {
+      if (pc < takeover.base || pc >= takeover.end) continue;
+      if (shadow) return { status: 'overlapping-maps' };
+      shadow = takeover;
+    }
     let active;
+    let ambiguous = false;
     for (const mapping of this.#loads.values()) {
       if (pc < mapping.base || pc >= mapping.end) continue;
-      if (active) return { status: 'overlapping-maps' };
-      active = mapping;
+      if (active) ambiguous = true;
+      else active = mapping;
     }
-    if (!active) return { status: this.#tainted ? 'map-coverage-lost' : 'unmapped' };
-    const image = this.#images.get(active.image);
-    if (!image) return { status: 'unknown-image', ...active };
-    const displacement = pc - active.base;
+    if (!shadow) {
+      if (ambiguous) return { status: 'overlapping-maps' };
+      if (!active) return { status: this.#tainted ? 'map-coverage-lost' : 'unmapped' };
+      const image = this.#images.get(active.image);
+      if (!image) return { status: 'unknown-image', ...active };
+      const displacement = pc - active.base;
+      const range = resolveRange(image.ranges, displacement);
+      if (!range) return { status: 'unknown-offset', displacement, ...active };
+      return { status: 'resolved', cue: range.cue, imageName: image.name, displacement, ...active };
+    }
+    const underlying = active ? {
+      image: active.image, base: active.base, end: active.end,
+      generation: active.generation, loadOffset: active.loadOffset
+    } : {};
+    const taken = {
+      takeoverImage: shadow.image, takeoverBase: shadow.base, takeoverEnd: shadow.end,
+      takeoverGeneration: shadow.generation, takeoverOffset: shadow.takeoverOffset
+    };
+    const image = this.#images.get(shadow.image);
+    if (!image) return { status: 'unknown-image', ...underlying, ...taken };
+    const displacement = pc - shadow.base;
     const range = resolveRange(image.ranges, displacement);
-    if (!range) return { status: 'unknown-offset', displacement, ...active };
-    return { status: 'resolved', cue: range.cue, imageName: image.name, displacement, ...active };
+    if (!range) return { status: 'unknown-offset', displacement, ...underlying, ...taken };
+    return { status: 'resolved', cue: range.cue, imageName: image.name, displacement,
+      ...underlying, ...taken };
   }
 }

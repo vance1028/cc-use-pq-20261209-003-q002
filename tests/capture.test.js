@@ -147,3 +147,36 @@ test('running the training controller yields real relocated PCs and a 32-bit wra
   assert.ok(hill.at(-1).tick > hill[0].tick);
   assert.equal(report.issues.length, 0);
 });
+
+test('takeover and revoke frames share the load and unload wire shape', () => {
+  const taken = encode('takeover', { image: 8, base: 0x10a000, span: 0x381, generation: 19, seq: 9 });
+  assert.deepEqual(inspectFrame(taken).record, {
+    kind: 'takeover', seq: 9, device: 4, tick: 17, image: 8, base: 0x10a000, span: 0x381, generation: 19
+  });
+  const revoked = encode('revoke', { generation: 19, seq: 10 });
+  assert.deepEqual(inspectFrame(revoked).record, {
+    kind: 'revoke', seq: 10, device: 4, tick: 17, generation: 19
+  });
+  assert.throws(() => encode('takeover', { image: 0, base: 1, span: 4, generation: 2 }), /invalid frame fields/);
+  assert.throws(() => encode('takeover', { image: 2, base: UINT32, span: 2, generation: 2 }));
+  assert.throws(() => encode('takeover', { image: 2, base: 1, span: 0, generation: 2 }), /invalid frame fields/);
+  assert.throws(() => encode('revoke', { generation: 0 }), /invalid frame fields/);
+});
+
+test('the takeover profile relocates the assist cue to replacement code mid-screening', async () => {
+  const frames = await trainingCapture('takeover');
+  const report = await decodeCapture(frames);
+  assert.equal(report.issues.length, 0);
+  const city = report.records.filter(row => row.device === 1);
+  const taken = city.find(row => row.kind === 'takeover');
+  const revoked = city.find(row => row.kind === 'revoke');
+  assert.equal(taken.image, 2);
+  assert.equal(taken.generation, 2);
+  assert.equal(revoked.generation, 2);
+  const load = city.find(row => row.kind === 'load');
+  assert.equal(taken.base - load.base, 120);
+  const assist = city.find(row => row.kind === 'sample' && row.pc === taken.base);
+  assert.ok(assist.seq > taken.seq && assist.seq < revoked.seq);
+  const hill = report.records.filter(row => row.device === 2);
+  assert.ok(!hill.some(row => row.kind === 'takeover' || row.kind === 'revoke'));
+});

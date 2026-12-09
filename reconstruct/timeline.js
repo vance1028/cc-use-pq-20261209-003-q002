@@ -6,9 +6,14 @@ function normalizeEpoch(epoch, images) {
   const issues = [];
   const events = [];
   const coverage = [];
+  const takeovers = [];
   const addressSpace = new AddressSpace(images);
+  const openTakeovers = new Map();
   for (const [runIndex, run] of epoch.runs.entries()) {
-    if (runIndex > 0) addressSpace.loseCoverage();
+    if (runIndex > 0) {
+      addressSpace.loseCoverage();
+      openTakeovers.clear();
+    }
     const clock = calibrateRun(run.rows);
     issues.push(...clock.issues);
     const identity = { device: epoch.device, epoch: epoch.id, bootOffset: epoch.offset, run: runIndex };
@@ -19,6 +24,32 @@ function normalizeEpoch(epoch, images) {
       let problem;
       if (row.kind === 'load') problem = addressSpace.load(row);
       if (row.kind === 'unload') problem = addressSpace.unload(row);
+      if (row.kind === 'takeover') {
+        problem = addressSpace.takeover(row);
+        if (!problem) {
+          const shadow = addressSpace.shadowInfo(row.base, row.base + row.span);
+          const wallMs = epoch.conflicted ? null : clock.wallAt(row.elapsed);
+          const entry = { ...identity, generation: row.generation, image: row.image,
+            imageName: images.get(row.image)?.name ?? null,
+            base: row.base, span: row.span, offset: row.offset,
+            startMs: wallMs, clockOffsets: wallMs === null ? [] : clock.witnessAt(row.elapsed),
+            revokeOffset: null, endMs: null,
+            cues: shadow.cues, underlying: shadow.underlying };
+          openTakeovers.set(row.generation, entry);
+          takeovers.push(entry);
+        }
+      }
+      if (row.kind === 'revoke') {
+        problem = addressSpace.revoke(row);
+        if (!problem) {
+          const entry = openTakeovers.get(row.generation);
+          if (entry && entry.revokeOffset === null) {
+            entry.revokeOffset = row.offset;
+            entry.endMs = epoch.conflicted ? null : clock.wallAt(row.elapsed);
+            openTakeovers.delete(row.generation);
+          }
+        }
+      }
       if (problem) {
         issues.push({ code: problem, device: row.device, seq: row.seq, offset: row.offset });
       }
@@ -37,7 +68,7 @@ function normalizeEpoch(epoch, images) {
       events.push(event);
     }
   }
-  return { issues, coverage, events };
+  return { issues, coverage, events, takeovers };
 }
 
 function eventOrder(a, b) {
@@ -49,17 +80,20 @@ export function reconstruct(decoded, images) {
   const issues = [...parts.issues];
   const events = [];
   const coverage = [];
+  const takeovers = [];
   for (const epoch of parts.epochs) {
     const normalized = normalizeEpoch(epoch, images);
     for (const issue of normalized.issues) issues.push(issue);
     for (const event of normalized.events) events.push(event);
     for (const span of normalized.coverage) coverage.push(span);
+    for (const takeover of normalized.takeovers) takeovers.push(takeover);
   }
   events.sort(eventOrder);
   coverage.sort((a, b) => a.device - b.device || a.startMs - b.startMs || a.bootOffset - b.bootOffset);
+  takeovers.sort((a, b) => a.offset - b.offset);
   issues.sort((a, b) => a.offset - b.offset || a.code.localeCompare(b.code, 'en'));
   return {
-    coverage, events, issues,
+    coverage, events, issues, takeovers,
     stats: { ...parts.stats, epochs: parts.epochs.length, events: events.length,
       unresolved: events.filter(event => event.wallMs === null || event.symbol.status !== 'resolved').length }
   };

@@ -25,7 +25,7 @@ async function command(...args) {
 const start = performance.now();
 try {
   await mkdir(archive);
-  for (const profile of ['incident', 'clear', 'incomplete']) {
+  for (const profile of ['incident', 'clear', 'incomplete', 'takeover']) {
     await command('capture', '--out', input(profile), '--profile', profile);
     assert.ok((await readFile(input(profile))).length > 100);
   }
@@ -36,6 +36,23 @@ try {
   assert.equal(city.disposition, 'insufficient');
   assert.equal(city.picture.state, 'undetermined');
   assert.ok(damaged.capture.issues.some(issue => issue.code === 'bad-crc'));
+  const swapped = await command('analyze', ...common('takeover'));
+  const swapCity = swapped.screenings.find(slot => slot.id === 'city-matinee');
+  assert.equal(swapCity.disposition, 'clear');
+  assert.equal(swapCity.assist.state, 'on-time');
+  assert.equal(swapCity.assist.code.source, 'takeover');
+  assert.equal(swapCity.assist.code.generation, 2);
+  assert.equal(swapCity.stop.code.source, 'load');
+  assert.equal(swapCity.handover.promises.find(row => row.source === 'takeover').state, 'fulfilled');
+  assert.equal(swapped.screenings.find(slot => slot.id === 'hill-matinee').handover, null);
+  const savedSwap = await command('ingest', '--archive', archive, ...common('takeover'));
+  const replayedSwap = await command('replay', '--archive', archive, '--id', savedSwap.id);
+  assert.deepEqual(replayedSwap.report.totals, { clear: 2, review: 0, insufficient: 0 });
+  const swapDetail = await command('investigate', '--archive', archive, '--id', savedSwap.id,
+    '--screening', 'city-matinee');
+  assert.ok(swapDetail.frames.some(frame => frame.record.kind === 'takeover'));
+  assert.ok(swapDetail.frames.some(frame => frame.record.kind === 'revoke'));
+  assert.ok(swapDetail.frames.every(frame => frame.status === 'verified-frame'));
   const saved = await command('ingest', '--archive', archive, ...common('incident'));
   const repeated = await command('ingest', '--archive', archive, ...common('incident'));
   assert.equal(repeated.id, saved.id);
@@ -51,7 +68,7 @@ try {
   const elapsedMs = Math.round(performance.now() - start);
   assert.ok(elapsedMs < 25_000);
   console.log(JSON.stringify({
-    profiles: ['incident', 'clear', 'incomplete'],
+    profiles: ['incident', 'clear', 'incomplete', 'takeover'],
     totals: checked.report.totals,
     corroboratingFrames: detail.frames.length,
     elapsedMs

@@ -11,7 +11,9 @@ export const KINDS = Object.freeze({
   load: 3,
   unload: 4,
   sample: 5,
-  heartbeat: 6
+  heartbeat: 6,
+  takeover: 7,
+  revoke: 8
 });
 
 const labels = new Map(Object.entries(KINDS).map(([name, code]) => [code, name]));
@@ -46,11 +48,13 @@ function fields(kind, a, b, c, d) {
       break;
     }
     case 'load':
+    case 'takeover':
       if (a && c && d && b + c <= UINT32 + 1) {
         return { image: a, base: b, span: c, generation: d };
       }
       break;
     case 'unload':
+    case 'revoke':
       if (a && !b && !c && !d) return { generation: a };
       break;
     case 'sample':
@@ -73,8 +77,10 @@ function words(record) {
       }
       return [record.wallMs % (UINT32 + 1), Math.floor(record.wallMs / (UINT32 + 1)), 0, 0];
     case 'load':
+    case 'takeover':
       return [record.image, record.base, record.span, record.generation];
     case 'unload':
+    case 'revoke':
       return [record.generation, 0, 0, 0];
     case 'sample':
       return [record.pc, record.value, 0, 0];

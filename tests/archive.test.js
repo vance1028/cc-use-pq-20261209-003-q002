@@ -158,3 +158,32 @@ test('compare verifies both captures and distinguishes missing evidence from cha
   const differentBasis = await ingestCase(root, paths);
   await assert.rejects(() => compareCases(root, before.id, differentBasis.id), /different archived schedule/);
 });
+
+test('takeover captures replay identically and investigations reach the device-log frames', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'projection-test-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const paths = {
+    capture: join(directory, 'takeover.lux'),
+    schedule: join(directory, 'schedule.json'),
+    symbols: join(directory, 'symbols.json')
+  };
+  await writeTrainingCapture(paths.capture, 'takeover');
+  await writeFile(paths.schedule, schedule);
+  await writeFile(paths.symbols, symbols);
+  const root = join(directory, 'store');
+  const saved = await ingestCase(root, paths);
+  assert.deepEqual(saved.totals, { clear: 2, review: 0, insufficient: 0 });
+  const loaded = await inspectCase(root, saved.id);
+  assert.deepEqual(await replayCase(root, saved.id), loaded);
+  const city = loaded.report.screenings.find(row => row.id === 'city-matinee');
+  assert.equal(city.assist.code.source, 'takeover');
+  assert.equal(city.assist.code.generation, 2);
+  const details = await investigateCase(root, saved.id, 'city-matinee');
+  assert.ok(details.frames.some(frame => frame.record.kind === 'takeover'));
+  assert.ok(details.frames.some(frame => frame.record.kind === 'revoke'));
+  assert.ok(details.evidence.some(entry => entry.purposes.includes('takeover')));
+  assert.ok(details.evidence.some(entry => entry.purposes.includes('revoke')));
+  assert.ok(details.frames.every(frame => frame.status === 'verified-frame'));
+  const hill = await investigateCase(root, saved.id, 'hill-matinee');
+  assert.ok(!hill.frames.some(frame => frame.record.kind === 'takeover'));
+});

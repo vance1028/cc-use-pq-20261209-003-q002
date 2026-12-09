@@ -21,10 +21,33 @@ function schedule(...screenings) {
 }
 
 function cue(cueName, wallMs, seq, other = {}) {
-  return { symbol: { status: 'resolved', cue: cueName, loadOffset: 80 },
+  return { symbol: { status: 'resolved', cue: cueName, loadOffset: 80, image: 1, generation: 1, imageName: 'control' },
     wallMs, epoch: 1, run: 0, seq, offset: 40 * seq, bootOffset: 0,
     clockOffsets: [40, 800], device: 2, value: 0, ...other };
 }
+
+function takeoverCue(cueName, wallMs, seq, other = {}) {
+  return cue(cueName, wallMs, seq, {
+    symbol: {
+      status: 'resolved', cue: cueName, loadOffset: 80, image: 1, generation: 1, imageName: 'control-v2',
+      takeoverImage: 2, takeoverGeneration: 2, takeoverOffset: 400
+    },
+    ...other
+  });
+}
+
+function takeoverSpan(other = {}) {
+  return {
+    device: 2, epoch: 1, run: 0, bootOffset: 0, generation: 2, image: 2,
+    imageName: 'control-v2', base: 0x1000, span: 4, offset: 400,
+    startMs: 140, clockOffsets: [40, 800], revokeOffset: 440, endMs: 160,
+    cues: ['assist'], underlying: { generation: 1, image: 1, imageName: 'control', loadOffset: 80 },
+    ...other
+  };
+}
+
+const assessTakeover = (events, takeovers, coverage = [span()], window = slot()) =>
+  assessScreenings(schedule(window), { events, coverage, takeovers }).screenings[0];
 
 function span(other = {}) {
   return { device: 2, epoch: 1, run: 0, bootOffset: 0,
@@ -162,4 +185,163 @@ test('malformed public inputs are distinguished from unconfirmed evidence', asyn
   const empty = await analyzeCapture([], symbols, plan);
   assert.deepEqual(empty.totals, { review: 0, clear: 0, insufficient: 2 });
   assert.equal(empty.capture.frames, 0);
+});
+
+test('a partial assist-code takeover keeps the screening clear and attributes each cue', async () => {
+  const report = await analyzeCapture(await trainingCapture('takeover'), symbols, plan);
+  const city = report.screenings.find(row => row.id === 'city-matinee');
+  const hill = report.screenings.find(row => row.id === 'hill-matinee');
+  assert.deepEqual(report.totals, { clear: 2, review: 0, insufficient: 0 });
+  assert.equal(city.disposition, 'clear');
+  assert.equal(city.assist.state, 'on-time');
+  assert.deepEqual(city.assist.code,
+    { source: 'takeover', image: 2, generation: 2, imageName: 'training-controller-assist-v2' });
+  assert.deepEqual(city.stop.code,
+    { source: 'load', image: 1, generation: 1, imageName: 'training-controller' });
+  assert.deepEqual(city.request.code,
+    { source: 'load', image: 1, generation: 1, imageName: 'training-controller' });
+  assert.equal(hill.handover, null);
+  assert.equal(city.handover.takeovers.length, 1);
+  const [entry] = city.handover.takeovers;
+  assert.deepEqual(entry.cues, ['assist']);
+  assert.notEqual(entry.revokeOffset, null);
+  assert.ok(entry.startMs < city.assist.evidence[0].wallMs);
+  const [oldPromise, newPromise] = city.handover.promises;
+  assert.equal(oldPromise.source, 'load');
+  assert.equal(oldPromise.state, 'open');
+  assert.equal(oldPromise.evidence.length, 0);
+  assert.equal(newPromise.source, 'takeover');
+  assert.equal(newPromise.state, 'fulfilled');
+  assert.equal(newPromise.evidence.length, 1);
+  assert.equal(newPromise.evidence[0].offset, city.assist.evidence[0].offset);
+  assert.equal(newPromise.evidence[0].takeoverOffset, entry.offset);
+  const detail = triage(report, city.id);
+  assert.ok(detail.evidence.some(row => row.purposes.includes('takeover')));
+  assert.ok(detail.evidence.some(row => row.purposes.includes('revoke')));
+  assert.ok(detail.checks.some(row => row.kind === 'handover-promise' && row.detail.source === 'load'));
+});
+
+test('receipts adjacent to the boundary each settle only their own code promise', () => {
+  const report = assessTakeover([
+    cue('request', 110, 3),
+    cue('assist', 139, 4),
+    takeoverCue('assist', 141, 5),
+    cue('stop', 180, 6)
+  ], [takeoverSpan()]);
+  assert.equal(report.assist.state, 'on-time');
+  assert.equal(report.assist.evidence[0].offset, 160);
+  assert.deepEqual(report.assist.code,
+    { source: 'load', image: 1, generation: 1, imageName: 'control' });
+  assert.ok(!report.notices.some(row => row.code === 'repeated-assist'));
+  const [oldPromise, newPromise] = report.handover.promises;
+  assert.equal(oldPromise.state, 'fulfilled');
+  assert.equal(oldPromise.evidence[0].offset, 160);
+  assert.equal(newPromise.state, 'fulfilled');
+  assert.equal(newPromise.evidence[0].offset, 200);
+  const offsets = report.handover.promises.flatMap(row => row.evidence.map(entry => entry.offset));
+  assert.equal(new Set(offsets).size, offsets.length);
+});
+
+test('repeated receipts from one code generation remain a notice', () => {
+  const report = assessTakeover([
+    cue('request', 110, 3),
+    takeoverCue('assist', 141, 5),
+    takeoverCue('assist', 142, 6),
+    cue('stop', 180, 7)
+  ], [takeoverSpan()]);
+  assert.ok(report.notices.some(row => row.code === 'repeated-assist'));
+  const [, newPromise] = report.handover.promises;
+  assert.equal(newPromise.state, 'fulfilled');
+  assert.equal(newPromise.evidence.length, 1);
+});
+
+test('one receipt cannot settle both the old and the new code promise', () => {
+  const report = assessTakeover([
+    cue('request', 110, 3),
+    takeoverCue('assist', 150, 5),
+    cue('stop', 180, 6)
+  ], [takeoverSpan()]);
+  assert.equal(report.assist.state, 'on-time');
+  const [oldPromise, newPromise] = report.handover.promises;
+  assert.equal(oldPromise.state, 'open');
+  assert.equal(oldPromise.evidence.length, 0);
+  assert.equal(newPromise.state, 'fulfilled');
+  assert.equal(newPromise.evidence.length, 1);
+});
+
+test('a boundary receipt with two possible readings settles neither promise', () => {
+  const report = assessTakeover([
+    cue('request', 110, 3),
+    cue('assist', 150, 5, { symbol: { status: 'overlapping-maps' } }),
+    cue('stop', 180, 6)
+  ], [takeoverSpan()]);
+  assert.equal(report.assist.state, 'undetermined');
+  assert.ok(report.notices.some(row => row.code === 'unresolved-cue'));
+  assert.equal(report.handover.promises.length, 2);
+  for (const promise of report.handover.promises) {
+    assert.equal(promise.state, 'open');
+    assert.equal(promise.evidence.length, 0);
+  }
+});
+
+test('a check dispatched before the switch may complete under the old code', () => {
+  const report = assessTakeover([
+    cue('request', 110, 3),
+    cue('picture', 125, 4),
+    cue('stop', 180, 6)
+  ], [takeoverSpan()]);
+  assert.equal(report.request.state, 'observed');
+  assert.equal(report.stop.state, 'observed');
+  assert.deepEqual(report.stop.code,
+    { source: 'load', image: 1, generation: 1, imageName: 'control' });
+  assert.equal(report.assist.state, 'missing');
+  assert.equal(report.disposition, 'review');
+  const [oldPromise, newPromise] = report.handover.promises;
+  assert.equal(oldPromise.state, 'open');
+  assert.equal(newPromise.state, 'open');
+});
+
+test('samples after revocation belong to the original code again', () => {
+  const report = assessTakeover([
+    cue('request', 110, 3),
+    cue('assist', 170, 5),
+    cue('stop', 180, 6)
+  ], [takeoverSpan()]);
+  assert.equal(report.assist.state, 'late');
+  assert.deepEqual(report.assist.code,
+    { source: 'load', image: 1, generation: 1, imageName: 'control' });
+  const [oldPromise, newPromise] = report.handover.promises;
+  assert.equal(oldPromise.state, 'fulfilled');
+  assert.equal(newPromise.state, 'open');
+  assert.equal(newPromise.evidence.length, 0);
+});
+
+test('a takeover outside the window leaves the screening without a handover', () => {
+  const report = assessTakeover([
+    cue('request', 110, 3), cue('assist', 150, 4), cue('stop', 180, 5)
+  ], [takeoverSpan({ startMs: 500, endMs: 520, offset: 900 })]);
+  assert.equal(report.handover, null);
+});
+
+test('a takeover without reconstructed time still surfaces through its receipts', () => {
+  const report = assessTakeover([
+    cue('request', 110, 3),
+    takeoverCue('assist', 150, 5),
+    cue('stop', 180, 6)
+  ], [takeoverSpan({ startMs: null, endMs: null, revokeOffset: null })]);
+  assert.notEqual(report.handover, null);
+  assert.equal(report.handover.takeovers[0].startMs, null);
+  assert.equal(report.handover.takeovers[0].revokeOffset, null);
+  const [, newPromise] = report.handover.promises;
+  assert.equal(newPromise.state, 'fulfilled');
+});
+
+test('captures without a takeover reach their original conclusions and carry no handover', async () => {
+  const report = await analyzeCapture(await trainingCapture('incident'), symbols, plan);
+  assert.deepEqual(report.totals, { review: 1, clear: 1, insufficient: 0 });
+  assert.deepEqual(report.reconstruction.takeovers, []);
+  assert.ok(report.screenings.every(row => row.handover === null));
+  const city = report.screenings.find(row => row.id === 'city-matinee');
+  assert.equal(city.picture.delayMs, 5);
+  assert.equal(city.interruptions[0].durationMs, 22);
 });

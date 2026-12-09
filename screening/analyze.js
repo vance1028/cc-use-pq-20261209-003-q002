@@ -43,7 +43,8 @@ export async function analyzeCapture(capture, symbolsBytes, scheduleBytes) {
       bytes: decoded.byteLength, frames: decoded.records.length,
       issueCount: decoded.issueCount, issues: decoded.issues
     },
-    reconstruction: { ...timeline.stats, issues: timeline.issues, coverage: timeline.coverage },
+    reconstruction: { ...timeline.stats, issues: timeline.issues, coverage: timeline.coverage,
+      takeovers: timeline.takeovers },
     ...assessment
   };
 }

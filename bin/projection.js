@@ -7,7 +7,7 @@ import { compareCases } from '../archive/compare.js';
 import { readSelectedFrames } from '../capture/describe.js';
 
 const usage = `projection <operation> [options]
-  capture --out <file> [--profile incident|clear|incomplete]
+  capture --out <file> [--profile incident|clear|incomplete|takeover]
   analyze --capture <file> --symbols <file> --schedule <file>
   ingest  --archive <directory> --capture <file> --symbols <file> --schedule <file>
   inspect --archive <directory> --id <receipt>
